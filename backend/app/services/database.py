@@ -19,24 +19,39 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 DATA_DIR = BACKEND_DIR / "data"
 DATABASE_PATH = DATA_DIR / "blanketrun.db"
 
+DATABASE_TIMEOUT_SECONDS = 15
+
 
 def get_connection():
-    """Create and return a SQLite database connection."""
+    """Create a configured SQLite database connection."""
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-    connection = sqlite3.connect(DATABASE_PATH)
+    connection = sqlite3.connect(
+        DATABASE_PATH,
+        timeout=DATABASE_TIMEOUT_SECONDS,
+    )
+
     connection.row_factory = sqlite3.Row
+
+    # Enforce foreign-key constraints on this connection.
+    connection.execute("PRAGMA foreign_keys = ON")
+
+    # Wait for another transaction instead of failing immediately.
+    connection.execute("PRAGMA busy_timeout = 15000")
 
     return connection
 
 
 def initialize_database():
-    """Create all required database tables."""
+    """Create required tables and configure SQLite journaling."""
 
     connection = get_connection()
 
     try:
+        # WAL improves concurrent read/write behaviour.
+        connection.execute("PRAGMA journal_mode = WAL")
+
         cursor = connection.cursor()
 
         # -------------------------------------------------
@@ -102,7 +117,27 @@ def initialize_database():
                 explanation TEXT,
                 FOREIGN KEY (run_id)
                     REFERENCES allocation_runs(id)
+                    ON DELETE CASCADE
             )
+        """)
+
+        # Useful indexes for frequently accessed records.
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS
+            idx_shelter_requests_shelter
+            ON shelter_requests(shelter_id)
+        """)
+
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS
+            idx_shelter_requests_resource
+            ON shelter_requests(resource_type)
+        """)
+
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS
+            idx_allocation_items_run
+            ON allocation_items(run_id)
         """)
 
         connection.commit()
@@ -122,7 +157,6 @@ def execute_query(query, parameters=()):
     try:
         cursor = connection.execute(query, parameters)
         connection.commit()
-
         return cursor
 
     finally:
@@ -150,7 +184,6 @@ def fetch_one(query, parameters=()):
     try:
         cursor = connection.execute(query, parameters)
         row = cursor.fetchone()
-
         return dict(row) if row else None
 
     finally:

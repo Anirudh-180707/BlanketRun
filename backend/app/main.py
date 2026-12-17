@@ -6,7 +6,7 @@ Features:
 1. Shelter request registration
 2. Persistent shelter request storage
 3. Central inventory management
-4. WNPE resource allocation
+4. Transaction-safe WNPE resource allocation
 5. Allocation history
 """
 
@@ -41,7 +41,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="BlanketRun API",
     description="Intelligent Winter Relief Distribution Network",
-    version="2.0.0",
+    version="2.1.0",
     lifespan=lifespan,
 )
 
@@ -90,7 +90,6 @@ class AllocationSettings(BaseModel):
 # =====================================================
 
 def convert_to_shelter_request(data: dict) -> ShelterRequest:
-
     return ShelterRequest(
         shelter_id=data["shelter_id"],
         resource_type=data["resource_type"],
@@ -109,11 +108,10 @@ def convert_to_shelter_request(data: dict) -> ShelterRequest:
 
 @app.get("/")
 def root():
-
     return {
         "project": "BlanketRun",
         "message": "Winter Relief Distribution API is running.",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "database": "SQLite",
         "docs": "/docs",
     }
@@ -121,7 +119,6 @@ def root():
 
 @app.get("/api/health")
 def health_check():
-
     return {
         "status": "healthy",
         "service": "BlanketRun API",
@@ -153,7 +150,7 @@ def create_shelter_request(data: ShelterRequestInput):
     connection = get_connection()
 
     try:
-        # Keep one request per shelter ID in this initial version.
+        # For now, retain the existing one-request-per-shelter rule.
         existing = connection.execute(
             """
             SELECT id FROM shelter_requests
@@ -348,7 +345,7 @@ def calculate_shelter_priority(data: ShelterRequestInput):
 
 
 # =====================================================
-# RUN WNPE USING DATABASE RECORDS
+# TRANSACTION-SAFE WNPE ALLOCATION
 # =====================================================
 
 @app.post("/api/allocations/run")
@@ -359,7 +356,11 @@ def run_resource_allocation(
     connection = get_connection()
 
     try:
-        # Read saved shelter requests.
+        # Acquire the write lock BEFORE reading inventory or requests.
+        # Another allocation run must wait for this transaction.
+        connection.execute("BEGIN IMMEDIATE")
+
+        # Read current shelter requests inside the transaction.
         request_rows = connection.execute(
             """
             SELECT * FROM shelter_requests
@@ -378,7 +379,7 @@ def run_resource_allocation(
             for row in request_rows
         ]
 
-        # Read central inventory.
+        # Read the latest inventory inside the same transaction.
         inventory_rows = connection.execute(
             """
             SELECT resource_type, quantity FROM inventory
@@ -396,7 +397,7 @@ def run_resource_allocation(
                 detail="Central inventory is empty. Add stock first.",
             )
 
-        # Calculate allocation.
+        # Calculate allocations while holding the write lock.
         results = allocate_resources(
             requests=requests,
             inventory=inventory,
@@ -408,9 +409,7 @@ def run_resource_allocation(
             for item in results
         )
 
-        # Save the allocation run and its results atomically.
-        connection.execute("BEGIN")
-
+        # Create the allocation run.
         run_cursor = connection.execute(
             """
             INSERT INTO allocation_runs (
@@ -426,6 +425,58 @@ def run_resource_allocation(
 
         for result in results:
 
+            allocated = result["allocated_quantity"]
+
+            # Deduct stock conditionally.
+            # The database refuses to deduct more than is available.
+            if allocated > 0:
+
+                inventory_update = connection.execute(
+                    """
+                    UPDATE inventory
+                    SET quantity = quantity - ?,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE resource_type = ?
+                      AND quantity >= ?
+                    """,
+                    (
+                        allocated,
+                        result["resource_type"],
+                        allocated,
+                    ),
+                )
+
+                if inventory_update.rowcount != 1:
+                    raise RuntimeError(
+                        "Inventory changed or became insufficient "
+                        f"for resource: {result['resource_type']}"
+                    )
+
+                # Update only the exact shelter/resource request.
+                shelter_update = connection.execute(
+                    """
+                    UPDATE shelter_requests
+                    SET available_quantity = available_quantity + ?,
+                        previous_allocations = previous_allocations + ?
+                    WHERE shelter_id = ?
+                      AND resource_type = ?
+                    """,
+                    (
+                        allocated,
+                        allocated,
+                        result["shelter_id"],
+                        result["resource_type"],
+                    ),
+                )
+
+                if shelter_update.rowcount != 1:
+                    raise RuntimeError(
+                        "Could not identify exactly one shelter request "
+                        f"for {result['shelter_id']} "
+                        f"and {result['resource_type']}."
+                    )
+
+            # Record every result, including zero allocations.
             connection.execute(
                 """
                 INSERT INTO allocation_items (
@@ -447,47 +498,14 @@ def run_resource_allocation(
                     result["resource_type"],
                     result["priority_score"],
                     result["requested_shortage"],
-                    result["allocated_quantity"],
+                    allocated,
                     result["remaining_shortage"],
                     result["status"],
                     result["explanation"],
                 ),
             )
 
-            allocated = result["allocated_quantity"]
-
-            if allocated > 0:
-
-                # Deduct stock from central inventory.
-                connection.execute(
-                    """
-                    UPDATE inventory
-                    SET quantity = quantity - ?,
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE resource_type = ?
-                    """,
-                    (
-                        allocated,
-                        result["resource_type"],
-                    ),
-                )
-
-                # Update shelter stock to prevent
-                # allocating the same shortage again.
-                connection.execute(
-                    """
-                    UPDATE shelter_requests
-                    SET available_quantity = available_quantity + ?,
-                        previous_allocations = previous_allocations + ?
-                    WHERE shelter_id = ?
-                    """,
-                    (
-                        allocated,
-                        allocated,
-                        result["shelter_id"],
-                    ),
-                )
-
+        # Commit inventory, shelter updates and history together.
         connection.commit()
 
         return {
@@ -505,6 +523,7 @@ def run_resource_allocation(
 
     except Exception as error:
         connection.rollback()
+
         raise HTTPException(
             status_code=500,
             detail=f"Allocation failed: {str(error)}",
