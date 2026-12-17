@@ -1,4 +1,3 @@
-
 import tempfile
 import unittest
 
@@ -6,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from fastapi.testclient import TestClient
+from fastapi import HTTPException
 
 from app import main
 from app.services import database
@@ -16,7 +15,6 @@ class TestAllocationConcurrency(unittest.TestCase):
 
     def setUp(self):
         self.temp_directory = tempfile.TemporaryDirectory()
-
         self.test_database = (
             Path(self.temp_directory.name) / "concurrency_test.db"
         )
@@ -28,6 +26,9 @@ class TestAllocationConcurrency(unittest.TestCase):
         )
         self.database_patch.start()
 
+        # Initialise the isolated test database through the application.
+        from fastapi.testclient import TestClient
+
         self.client = TestClient(main.app)
         self.client.__enter__()
 
@@ -36,9 +37,7 @@ class TestAllocationConcurrency(unittest.TestCase):
         self.database_patch.stop()
         self.temp_directory.cleanup()
 
-    def test_two_simultaneous_allocations_do_not_duplicate_stock(self):
-
-        # Register one shelter with a shortage of 100 blankets.
+    def test_two_simultaneous_approvals_cannot_duplicate_stock(self):
         shelter_response = self.client.post(
             "/api/requests",
             json={
@@ -52,75 +51,87 @@ class TestAllocationConcurrency(unittest.TestCase):
                 "distance_km": 10,
             },
         )
-
         self.assertEqual(shelter_response.status_code, 200)
 
-        # Only 60 blankets are available.
         inventory_response = self.client.put(
             "/api/inventory/blankets",
             json={"quantity": 60},
         )
-
         self.assertEqual(inventory_response.status_code, 200)
 
-        # Both workers call the allocation endpoint function
-        # independently, using separate SQLite connections.
-        def allocate():
-            return main.run_resource_allocation(
-                main.AllocationSettings()
+        # Both proposals see the same original stock before either is approved.
+        proposal_ids = []
+        for _ in range(2):
+            proposal_response = self.client.post(
+                "/api/allocations/proposals",
+                json={"max_delivery_distance": 100},
             )
+            self.assertEqual(proposal_response.status_code, 200)
+            proposal = proposal_response.json()
+            self.assertEqual(proposal["proposed_quantity"], 60)
+            proposal_ids.append(proposal["proposal_id"])
+
+        def approve(proposal_id):
+            try:
+                result = main.approve_allocation_proposal(
+                    proposal_id,
+                    main.ProposalDecisionInput(
+                        note="Concurrent approval test."
+                    ),
+                )
+                return {"status_code": 200, "result": result}
+            except HTTPException as error:
+                return {
+                    "status_code": error.status_code,
+                    "detail": error.detail,
+                }
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             futures = [
-                executor.submit(allocate),
-                executor.submit(allocate),
+                executor.submit(approve, proposal_id)
+                for proposal_id in proposal_ids
             ]
-
             results = [
                 future.result(timeout=20)
                 for future in futures
             ]
 
-        # Combined allocation must never exceed original stock.
-        combined_allocation = sum(
-            result["total_allocated"]
+        status_codes = sorted(result["status_code"] for result in results)
+        self.assertEqual(status_codes, [200, 409])
+
+        successful = next(
+            result["result"]
             for result in results
+            if result["status_code"] == 200
         )
+        self.assertEqual(successful["total_allocated"], 60)
 
-        self.assertLessEqual(combined_allocation, 60)
-
-        # The shelter has a shortage of 100, so all 60 available
-        # blankets should eventually be allocated.
-        self.assertEqual(combined_allocation, 60)
-
-        # Verify that inventory never becomes negative.
+        # Stock must be consumed once, never twice or below zero.
         inventory = self.client.get("/api/inventory").json()
-
         blanket_stock = next(
             item["quantity"]
             for item in inventory["inventory"]
             if item["resource_type"] == "blankets"
         )
-
         self.assertEqual(blanket_stock, 0)
 
-        # Verify the shelter received exactly 60 blankets.
         requests = self.client.get("/api/requests").json()
-
         shelter = next(
             item
             for item in requests["requests"]
             if item["shelter_id"] == "SHELTER-CONCURRENT-001"
         )
-
         self.assertEqual(shelter["available_quantity"], 60)
 
-        # Both allocation attempts should have been recorded.
-        history = self.client.get(
-            "/api/allocations/history"
-        ).json()
+        history = self.client.get("/api/allocations/history").json()
+        self.assertEqual(history["total_runs"], 1)
 
-        self.assertEqual(history["total_runs"], 2)
+        proposals = self.client.get("/api/allocations/proposals").json()
+        statuses = sorted(
+            proposal["status"]
+            for proposal in proposals["proposals"]
+        )
+        self.assertEqual(statuses, ["APPROVED", "PENDING"])
 
 
 if __name__ == "__main__":

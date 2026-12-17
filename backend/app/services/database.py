@@ -2,18 +2,12 @@
 """
 BlanketRun Database Service
 
-Uses SQLite to persist:
-1. Shelter requests
-2. Central inventory
-3. Allocation history
+Persistent storage for shelter requests, inventory, allocation history,
+and the admin approval workflow.
 """
 
 import sqlite3
 from pathlib import Path
-
-
-# Database location:
-# BlanketRun/backend/data/blanketrun.db
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 DATA_DIR = BACKEND_DIR / "data"
@@ -23,40 +17,26 @@ DATABASE_TIMEOUT_SECONDS = 15
 
 
 def get_connection():
-    """Create a configured SQLite database connection."""
-
+    """Create a configured SQLite connection."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
     connection = sqlite3.connect(
         DATABASE_PATH,
         timeout=DATABASE_TIMEOUT_SECONDS,
     )
-
     connection.row_factory = sqlite3.Row
-
-    # Enforce foreign-key constraints on this connection.
     connection.execute("PRAGMA foreign_keys = ON")
-
-    # Wait for another transaction instead of failing immediately.
     connection.execute("PRAGMA busy_timeout = 15000")
-
     return connection
 
 
 def initialize_database():
-    """Create required tables and configure SQLite journaling."""
-
+    """Create missing tables without deleting existing records."""
     connection = get_connection()
 
     try:
-        # WAL improves concurrent read/write behaviour.
         connection.execute("PRAGMA journal_mode = WAL")
-
         cursor = connection.cursor()
-
-        # -------------------------------------------------
-        # TABLE 1: SHELTER REQUESTS
-        # -------------------------------------------------
 
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS shelter_requests (
@@ -73,10 +53,6 @@ def initialize_database():
             )
         """)
 
-        # -------------------------------------------------
-        # TABLE 2: CENTRAL INVENTORY
-        # -------------------------------------------------
-
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS inventory (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -86,10 +62,6 @@ def initialize_database():
             )
         """)
 
-        # -------------------------------------------------
-        # TABLE 3: ALLOCATION RUNS
-        # -------------------------------------------------
-
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS allocation_runs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -98,10 +70,6 @@ def initialize_database():
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
-
-        # -------------------------------------------------
-        # TABLE 4: INDIVIDUAL ALLOCATION RESULTS
-        # -------------------------------------------------
 
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS allocation_items (
@@ -121,7 +89,24 @@ def initialize_database():
             )
         """)
 
-        # Useful indexes for frequently accessed records.
+        # New table: a proposal is only a recommendation until approved.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS allocation_proposals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                status TEXT NOT NULL DEFAULT 'PENDING'
+                    CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED')),
+                payload_json TEXT NOT NULL,
+                total_shelters INTEGER NOT NULL,
+                proposed_quantity INTEGER NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                decided_at TIMESTAMP,
+                decision_note TEXT,
+                allocation_run_id INTEGER,
+                FOREIGN KEY (allocation_run_id)
+                    REFERENCES allocation_runs(id)
+            )
+        """)
+
         cursor.execute("""
             CREATE INDEX IF NOT EXISTS
             idx_shelter_requests_shelter
@@ -140,8 +125,13 @@ def initialize_database():
             ON allocation_items(run_id)
         """)
 
-        connection.commit()
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS
+            idx_allocation_proposals_status
+            ON allocation_proposals(status, created_at)
+        """)
 
+        connection.commit()
         print("BlanketRun database initialized successfully.")
         print(f"Database location: {DATABASE_PATH}")
 
@@ -150,42 +140,30 @@ def initialize_database():
 
 
 def execute_query(query, parameters=()):
-    """Execute a database query and return its results."""
-
     connection = get_connection()
-
     try:
         cursor = connection.execute(query, parameters)
         connection.commit()
         return cursor
-
     finally:
         connection.close()
 
 
 def fetch_all(query, parameters=()):
-    """Fetch multiple database records."""
-
     connection = get_connection()
-
     try:
         cursor = connection.execute(query, parameters)
         return [dict(row) for row in cursor.fetchall()]
-
     finally:
         connection.close()
 
 
 def fetch_one(query, parameters=()):
-    """Fetch a single database record."""
-
     connection = get_connection()
-
     try:
         cursor = connection.execute(query, parameters)
         row = cursor.fetchone()
         return dict(row) if row else None
-
     finally:
         connection.close()
 
