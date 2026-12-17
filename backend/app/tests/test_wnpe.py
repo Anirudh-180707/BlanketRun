@@ -5,6 +5,7 @@ from app.services.wnpe_engine import (
     ShelterRequest,
     calculate_shortage,
     calculate_priority,
+    calculate_fairness_scores,
     allocate_resources,
 )
 
@@ -46,10 +47,8 @@ class TestWNPE(unittest.TestCase):
         )
 
     def test_allocation_does_not_exceed_stock(self):
-        requests = [self.request]
-
         results = allocate_resources(
-            requests,
+            [self.request],
             {"blankets": 30}
         )
 
@@ -58,10 +57,8 @@ class TestWNPE(unittest.TestCase):
         )
 
     def test_allocation_does_not_exceed_shortage(self):
-        requests = [self.request]
-
         results = allocate_resources(
-            requests,
+            [self.request],
             {"blankets": 200}
         )
 
@@ -111,14 +108,9 @@ class TestWNPE(unittest.TestCase):
             calculate_priority(invalid_request)
 
     def test_duplicate_shelter_ids_are_rejected(self):
-        duplicate_requests = [
-            self.request,
-            self.request,
-        ]
-
         with self.assertRaises(ValueError):
             allocate_resources(
-                duplicate_requests,
+                [self.request, self.request],
                 {"blankets": 100}
             )
 
@@ -162,6 +154,189 @@ class TestWNPE(unittest.TestCase):
 
         self.assertEqual(allocations["blankets"], 20)
         self.assertEqual(allocations["food"], 10)
+
+    # -------------------------------------------------
+    # FAIRSHARE TESTS
+    # -------------------------------------------------
+
+    def test_underserved_shelter_gets_higher_fairness_score(self):
+
+        requests = [
+            ShelterRequest(
+                shelter_id="SHELTER-LOW",
+                resource_type="blankets",
+                urgency=4,
+                required_quantity=100,
+                available_quantity=0,
+                affected_people=100,
+                previous_allocations=10,
+                distance_km=10,
+            ),
+            ShelterRequest(
+                shelter_id="SHELTER-HIGH",
+                resource_type="blankets",
+                urgency=4,
+                required_quantity=100,
+                available_quantity=0,
+                affected_people=100,
+                previous_allocations=80,
+                distance_km=10,
+            ),
+        ]
+
+        scores = calculate_fairness_scores(requests)
+
+        self.assertGreater(
+            scores[("SHELTER-LOW", "blankets")],
+            scores[("SHELTER-HIGH", "blankets")],
+        )
+
+    def test_equal_historical_allocation_rates_get_equal_scores(self):
+
+        requests = [
+            ShelterRequest(
+                shelter_id="SHELTER-A",
+                resource_type="blankets",
+                urgency=4,
+                required_quantity=100,
+                available_quantity=0,
+                affected_people=100,
+                previous_allocations=20,
+                distance_km=10,
+            ),
+            ShelterRequest(
+                shelter_id="SHELTER-B",
+                resource_type="blankets",
+                urgency=4,
+                required_quantity=100,
+                available_quantity=0,
+                affected_people=200,
+                previous_allocations=40,
+                distance_km=10,
+            ),
+        ]
+
+        scores = calculate_fairness_scores(requests)
+
+        self.assertEqual(
+            scores[("SHELTER-A", "blankets")],
+            100.0,
+        )
+
+        self.assertEqual(
+            scores[("SHELTER-B", "blankets")],
+            100.0,
+        )
+
+    def test_fairness_is_calculated_independently_per_resource(self):
+
+        requests = [
+            ShelterRequest(
+                shelter_id="SHELTER-A",
+                resource_type="blankets",
+                urgency=4,
+                required_quantity=100,
+                available_quantity=0,
+                affected_people=100,
+                previous_allocations=10,
+                distance_km=10,
+            ),
+            ShelterRequest(
+                shelter_id="SHELTER-B",
+                resource_type="blankets",
+                urgency=4,
+                required_quantity=100,
+                available_quantity=0,
+                affected_people=100,
+                previous_allocations=80,
+                distance_km=10,
+            ),
+            ShelterRequest(
+                shelter_id="SHELTER-C",
+                resource_type="food",
+                urgency=4,
+                required_quantity=100,
+                available_quantity=0,
+                affected_people=100,
+                previous_allocations=50,
+                distance_km=10,
+            ),
+        ]
+
+        scores = calculate_fairness_scores(requests)
+
+        self.assertEqual(
+            scores[("SHELTER-C", "food")],
+            100.0,
+        )
+
+        self.assertEqual(
+            scores[("SHELTER-A", "blankets")],
+            100.0,
+        )
+
+        self.assertEqual(
+            scores[("SHELTER-B", "blankets")],
+            0.0,
+        )
+
+    def test_fairness_factor_affects_priority_score(self):
+
+        low_history = calculate_priority(
+            self.request,
+            fairness_score=100,
+        )
+
+        high_history = calculate_priority(
+            self.request,
+            fairness_score=0,
+        )
+
+        self.assertGreater(
+            low_history["priority_score"],
+            high_history["priority_score"],
+        )
+
+        self.assertEqual(
+            low_history["factor_scores"]["fairness"],
+            100.0,
+        )
+
+        self.assertEqual(
+            high_history["factor_scores"]["fairness"],
+            0.0,
+        )
+
+    def test_fairness_scores_stay_between_zero_and_hundred(self):
+
+        requests = [
+            ShelterRequest(
+                shelter_id="SHELTER-A",
+                resource_type="blankets",
+                urgency=4,
+                required_quantity=100,
+                available_quantity=0,
+                affected_people=10,
+                previous_allocations=0,
+                distance_km=10,
+            ),
+            ShelterRequest(
+                shelter_id="SHELTER-B",
+                resource_type="blankets",
+                urgency=4,
+                required_quantity=100,
+                available_quantity=0,
+                affected_people=10,
+                previous_allocations=1000,
+                distance_km=10,
+            ),
+        ]
+
+        scores = calculate_fairness_scores(requests)
+
+        for score in scores.values():
+            self.assertGreaterEqual(score, 0)
+            self.assertLessEqual(score, 100)
 
 
 if __name__ == "__main__":

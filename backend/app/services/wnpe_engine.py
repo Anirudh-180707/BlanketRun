@@ -3,12 +3,13 @@
 WNPE - Winter Need Priority Engine
 Project: BlanketRun
 
-Purpose:
-1. Validate shelter requests.
-2. Calculate supply shortages.
-3. Calculate transparent priority scores.
-4. Explain priority decisions.
-5. Allocate available resources without exceeding stock.
+Features:
+1. Shelter request validation.
+2. Supply shortage calculation.
+3. Transparent priority scoring.
+4. Resource-specific FairShare scoring.
+5. Explainable allocation decisions.
+6. Stock-safe resource allocation.
 """
 
 from dataclasses import dataclass
@@ -83,7 +84,7 @@ def calculate_shortage(request: ShelterRequest) -> int:
 
     return max(
         0,
-        request.required_quantity - request.available_quantity
+        request.required_quantity - request.available_quantity,
     )
 
 
@@ -98,12 +99,84 @@ def normalize(value: float, maximum: float) -> float:
 
     return min(
         100.0,
-        max(0.0, (value / maximum) * 100)
+        max(0.0, (value / maximum) * 100),
     )
 
 
 # =========================================================
-# 6. PRIORITY FACTOR SCORING
+# 6. FAIRSHARE SCORING
+# =========================================================
+
+def calculate_fairness_scores(
+    requests: list[ShelterRequest],
+) -> dict[tuple[str, str], float]:
+    """
+    Calculate fairness scores independently for each resource.
+
+    Historical allocation rate:
+        previous_allocations / max(1, affected_people)
+
+    A lower historical allocation rate receives a higher
+    fairness score.
+
+    If all shelters have the same historical allocation rate,
+    every shelter receives a fairness score of 100.
+
+    Returns:
+        Dictionary keyed by (shelter_id, resource_type).
+    """
+
+    grouped_requests = {}
+
+    for request in requests:
+        validate_request(request)
+
+        resource_type = request.resource_type
+
+        grouped_requests.setdefault(
+            resource_type, []
+        ).append(request)
+
+    fairness_scores = {}
+
+    for resource_type, resource_requests in grouped_requests.items():
+
+        allocation_rates = {}
+
+        for request in resource_requests:
+
+            rate = (
+                request.previous_allocations
+                / max(1, request.affected_people)
+            )
+
+            allocation_rates[
+                (request.shelter_id, resource_type)
+            ] = rate
+
+        minimum_rate = min(allocation_rates.values())
+        maximum_rate = max(allocation_rates.values())
+
+        rate_range = maximum_rate - minimum_rate
+
+        for key, rate in allocation_rates.items():
+
+            if rate_range == 0:
+                score = 100.0
+
+            else:
+                score = (
+                    (maximum_rate - rate)
+                    / rate_range
+                ) * 100
+
+            fairness_scores[key] = round(score, 2)
+
+    return fairness_scores
+
+
+# =========================================================
+# 7. PRIORITY FACTOR SCORING
 # =========================================================
 
 def calculate_factor_scores(
@@ -111,9 +184,15 @@ def calculate_factor_scores(
     max_people: int,
     max_distance: float,
     max_shortage: int,
+    fairness_score: float = 100.0,
 ) -> dict[str, float]:
 
     validate_request(request)
+
+    if not 0 <= fairness_score <= 100:
+        raise ValueError(
+            "Fairness score must be between 0 and 100."
+        )
 
     # Factor 1: Urgency
     urgency_score = (
@@ -125,33 +204,32 @@ def calculate_factor_scores(
 
     shortage_score = normalize(
         shortage,
-        max_shortage
+        max_shortage,
     )
 
     # Factor 3: Number of people affected
     people_score = normalize(
         request.affected_people,
-        max_people
+        max_people,
     )
 
-    # Factor 4: Fairness proxy
-    # Fewer previous allocations produce a higher score.
-    fairness_score = 100 - normalize(
-        request.previous_allocations,
-        max(1, request.required_quantity)
-    )
+    # Factor 4: FairShare
+    fairness_score = float(fairness_score)
 
     # Factor 5: Delivery distance
     if max_distance <= 0:
+
         distance_score = (
             100.0 if request.distance_km == 0 else 0.0
         )
+
     else:
+
         distance_score = max(
             0.0,
             100 - (
                 request.distance_km / max_distance
-            ) * 100
+            ) * 100,
         )
 
     return {
@@ -164,7 +242,7 @@ def calculate_factor_scores(
 
 
 # =========================================================
-# 7. FINAL PRIORITY CALCULATION
+# 8. FINAL PRIORITY CALCULATION
 # =========================================================
 
 def calculate_priority(
@@ -172,6 +250,7 @@ def calculate_priority(
     max_people: int = 100,
     max_distance: float = 100,
     max_shortage: int = 100,
+    fairness_score: float = 100.0,
 ) -> dict[str, Any]:
 
     scores = calculate_factor_scores(
@@ -179,6 +258,7 @@ def calculate_priority(
         max_people=max_people,
         max_distance=max_distance,
         max_shortage=max_shortage,
+        fairness_score=fairness_score,
     )
 
     final_score = sum(
@@ -196,7 +276,7 @@ def calculate_priority(
 
 
 # =========================================================
-# 8. PRIORITY EXPLANATION
+# 9. PRIORITY EXPLANATION
 # =========================================================
 
 def explain_priority(result: dict[str, Any]) -> str:
@@ -205,14 +285,17 @@ def explain_priority(result: dict[str, Any]) -> str:
 
     strongest_factor = max(
         factors,
-        key=factors.get
+        key=factors.get,
     )
 
     explanations = {
         "urgency": "high emergency urgency",
         "shortage": "a significant shortage of supplies",
         "people_affected": "a large number of affected people",
-        "fairness": "relatively low previous allocations",
+        "fairness": (
+            "a relatively lower historical allocation "
+            "per affected person"
+        ),
         "distance": "a relatively short delivery distance",
     }
 
@@ -225,7 +308,7 @@ def explain_priority(result: dict[str, Any]) -> str:
 
 
 # =========================================================
-# 9. RESOURCE ALLOCATION
+# 10. RESOURCE ALLOCATION
 # =========================================================
 
 def allocate_resources(
@@ -263,13 +346,16 @@ def allocate_resources(
 
     max_people = max(
         (r.affected_people for r in requests),
-        default=1
+        default=1,
     )
 
     max_shortage = max(
         (calculate_shortage(r) for r in requests),
-        default=1
+        default=1,
     )
+
+    # Calculate resource-specific FairShare scores.
+    fairness_scores = calculate_fairness_scores(requests)
 
     results = []
     eligible_by_resource = {}
@@ -297,11 +383,16 @@ def allocate_resources(
 
             continue
 
+        fairness_score = fairness_scores[
+            (request.shelter_id, request.resource_type)
+        ]
+
         priority = calculate_priority(
             request,
             max_people=max_people,
             max_distance=max_delivery_distance,
             max_shortage=max_shortage,
+            fairness_score=fairness_score,
         )
 
         if shortage == 0:
@@ -351,7 +442,7 @@ def allocate_resources(
 
             allocated = min(
                 shortage,
-                remaining_stock
+                remaining_stock,
             )
 
             remaining_stock -= allocated
@@ -384,11 +475,11 @@ def allocate_resources(
 
 
 # =========================================================
-# 10. ALLOCATION REPORT
+# 11. ALLOCATION REPORT
 # =========================================================
 
 def print_allocation_report(
-    results: list[dict[str, Any]]
+    results: list[dict[str, Any]],
 ) -> None:
 
     print("\n" + "=" * 95)
@@ -433,7 +524,7 @@ def print_allocation_report(
 
 
 # =========================================================
-# 11. SAMPLE EXECUTION
+# 12. SAMPLE EXECUTION
 # =========================================================
 
 def main() -> None:
@@ -475,7 +566,6 @@ def main() -> None:
         ),
     ]
 
-    # Synthetic central inventory.
     inventory = {
         "blankets": 100,
     }
