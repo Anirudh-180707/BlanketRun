@@ -12,9 +12,11 @@ from app.main import app
 from app.services.database import get_connection, initialize_database
 from app.services.dynamodb_claim_lock import (
     ClaimAlreadyExists,
+    ClaimStateConflict,
     ClaimLockUnavailable,
     claim_delivery_in_dynamodb,
     release_delivery_claim,
+    update_delivery_status_in_dynamodb,
 )
 
 
@@ -398,6 +400,8 @@ def claim_delivery(delivery_id: int, data: VolunteerClaimInput):
 @app.post("/api/deliveries/{delivery_id}/status")
 def update_delivery_status(delivery_id: int, data: DeliveryStatusInput):
     requested_status = data.status.strip().upper()
+    volunteer_id = data.volunteer_id.strip()
+    note = data.note.strip()
 
     if requested_status not in {"IN_TRANSIT", "DELIVERED"}:
         raise HTTPException(
@@ -412,7 +416,7 @@ def update_delivery_status(delivery_id: int, data: DeliveryStatusInput):
 
         delivery = get_delivery_or_404(connection, delivery_id)
 
-        if delivery["volunteer_id"] != data.volunteer_id.strip():
+        if delivery["volunteer_id"] != volunteer_id:
             raise HTTPException(
                 403,
                 "Only the assigned volunteer can update this delivery.",
@@ -430,7 +434,7 @@ def update_delivery_status(delivery_id: int, data: DeliveryStatusInput):
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                   AND status = 'CLAIMED'
-            """, (data.note.strip(), delivery_id))
+            """, (note, delivery_id))
 
         elif current_status == "IN_TRANSIT" and requested_status == "DELIVERED":
             connection.execute("""
@@ -442,7 +446,7 @@ def update_delivery_status(delivery_id: int, data: DeliveryStatusInput):
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                   AND status = 'IN_TRANSIT'
-            """, (data.note.strip(), delivery_id))
+            """, (note, delivery_id))
 
         else:
             raise HTTPException(
@@ -451,11 +455,35 @@ def update_delivery_status(delivery_id: int, data: DeliveryStatusInput):
                 f"to {requested_status}.",
             )
 
+        if CLAIM_LOCK_MODE == "dynamodb":
+            try:
+                update_delivery_status_in_dynamodb(
+                    delivery_id=delivery_id,
+                    volunteer_id=volunteer_id,
+                    expected_status=current_status,
+                    new_status=requested_status,
+                    note=note,
+                )
+
+            except ClaimStateConflict as error:
+                raise HTTPException(409, str(error))
+
+            except ClaimLockUnavailable as error:
+                raise HTTPException(
+                    503,
+                    f"DynamoDB delivery update failed: {error}",
+                )
+
         connection.commit()
 
         return {
             "success": True,
-            "message": f"Delivery status updated to {requested_status}.",
+            "message": (
+                f"Delivery status updated to {requested_status} "
+                "in the application database and DynamoDB."
+                if CLAIM_LOCK_MODE == "dynamodb"
+                else f"Delivery status updated to {requested_status}."
+            ),
             "delivery": get_delivery_or_404(connection, delivery_id),
         }
 
