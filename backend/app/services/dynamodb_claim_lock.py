@@ -1,8 +1,8 @@
-"""
+﻿"""
 DynamoDB-backed ClaimLock for BlanketRun.
 
-The default endpoint points to local DynamoDB. This module intentionally
-does not silently fall back to AWS cloud resources.
+Uses DynamoDB Local when BLANKETRUN_DYNAMODB_ENDPOINT is set.
+Otherwise, uses AWS credentials from the standard boto3 credential chain.
 """
 
 import os
@@ -21,20 +21,21 @@ class ClaimLockUnavailable(Exception):
 
 
 def _dynamodb_client():
-    endpoint_url = os.getenv(
-        "BLANKETRUN_DYNAMODB_ENDPOINT",
-        "http://127.0.0.1:8001",
-    )
+    endpoint_url = os.getenv("BLANKETRUN_DYNAMODB_ENDPOINT", "").strip()
     region_name = os.getenv("AWS_DEFAULT_REGION", "ap-south-1")
 
-    # Explicit local credentials are used only for the local emulator.
-    # They are not valid AWS cloud credentials.
+    if endpoint_url:
+        return boto3.client(
+            "dynamodb",
+            endpoint_url=endpoint_url,
+            region_name=region_name,
+            aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID", "local"),
+            aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY", "local"),
+        )
+
     return boto3.client(
         "dynamodb",
-        endpoint_url=endpoint_url,
         region_name=region_name,
-        aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID", "local"),
-        aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY", "local"),
     )
 
 
@@ -87,12 +88,7 @@ def claim_delivery_in_dynamodb(
 
 
 def release_delivery_claim(delivery_id: int, volunteer_id: str):
-    """
-    Compensate a failed SQLite claim update.
-
-    The conditional delete prevents one request from releasing another
-    volunteer's claim.
-    """
+    """Compensate a failed SQLite claim update."""
     client = _dynamodb_client()
 
     try:
