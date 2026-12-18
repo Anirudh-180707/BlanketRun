@@ -2,7 +2,9 @@
 import React, { useCallback, useEffect, useState } from "react";
 import "./style.css";
 
-const API = "http://127.0.0.1:8000";
+const API = (
+    import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000"
+).replace(/\/$/, "");
 
 const emptyRequest = {
     shelter_id: "",

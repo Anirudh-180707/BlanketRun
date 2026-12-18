@@ -1,18 +1,9 @@
-"""
+﻿"""
 BlanketRun Volunteer Delivery API
-
-Creates delivery tasks from approved allocation proposals.
-Supports exclusive volunteer claiming and delivery tracking.
-
-DynamoDB ClaimLock:
-- DynamoDB is the atomic claim authority.
-- A conditional PutItem allows only one claim per delivery.
-- SQLite remains the operational delivery/status store.
-- If the SQLite claim update fails, the DynamoDB claim is compensated
-  with a conditional delete.
-- Volunteer identity is still client-supplied; authentication is required
-  before production deployment.
+Supports DynamoDB and SQLite claim-lock modes.
 """
+
+import os
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
@@ -27,12 +18,20 @@ from app.services.dynamodb_claim_lock import (
 )
 
 
-# =========================================================
+CLAIM_LOCK_MODE = os.getenv(
+    "BLANKETRUN_CLAIM_LOCK_MODE",
+    "dynamodb",
+).strip().lower()
+
+if CLAIM_LOCK_MODE not in {"dynamodb", "sqlite"}:
+    raise RuntimeError(
+        "BLANKETRUN_CLAIM_LOCK_MODE must be 'dynamodb' or 'sqlite'."
+    )
+
+
 # DATABASE INITIALIZATION
-# =========================================================
 
 def initialize_delivery_database():
-    """Create delivery tables without deleting existing data."""
     initialize_database()
     connection = get_connection()
 
@@ -46,7 +45,6 @@ def initialize_delivery_database():
                 resource_type TEXT NOT NULL,
                 quantity INTEGER NOT NULL CHECK(quantity > 0),
                 affected_people INTEGER NOT NULL DEFAULT 0,
-
                 status TEXT NOT NULL DEFAULT 'AVAILABLE'
                     CHECK(status IN (
                         'AVAILABLE',
@@ -54,22 +52,17 @@ def initialize_delivery_database():
                         'IN_TRANSIT',
                         'DELIVERED'
                     )),
-
                 volunteer_id TEXT,
                 volunteer_name TEXT,
                 volunteer_phone TEXT,
-
                 claimed_at TEXT,
                 picked_up_at TEXT,
                 delivered_at TEXT,
                 delivery_note TEXT,
-
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
-
                 FOREIGN KEY (allocation_item_id)
                     REFERENCES allocation_items(id),
-
                 FOREIGN KEY (allocation_run_id)
                     REFERENCES allocation_runs(id)
             )
@@ -86,7 +79,7 @@ def initialize_delivery_database():
         """)
 
         connection.commit()
-        print("BlanketRun delivery database initialized.")
+        print(f"Delivery database initialized. Claim mode: {CLAIM_LOCK_MODE}")
 
     finally:
         connection.close()
@@ -95,9 +88,7 @@ def initialize_delivery_database():
 initialize_delivery_database()
 
 
-# =========================================================
 # REQUEST MODELS
-# =========================================================
 
 class VolunteerClaimInput(BaseModel):
     volunteer_id: str = Field(min_length=1, max_length=100)
@@ -111,9 +102,7 @@ class DeliveryStatusInput(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
-# =========================================================
 # HELPERS
-# =========================================================
 
 def get_delivery_or_404(connection, delivery_id: int):
     row = connection.execute(
@@ -127,13 +116,10 @@ def get_delivery_or_404(connection, delivery_id: int):
     return dict(row)
 
 
-# =========================================================
 # SYNCHRONIZE APPROVED ALLOCATIONS
-# =========================================================
 
 @app.post("/api/deliveries/sync")
 def sync_approved_deliveries():
-    """Create delivery tasks only from approved allocations."""
     connection = get_connection()
 
     try:
@@ -147,19 +133,14 @@ def sync_approved_deliveries():
                 ai.resource_type,
                 ai.allocated_quantity,
                 sr.affected_people
-
             FROM allocation_items ai
-
             INNER JOIN allocation_proposals ap
                 ON ap.allocation_run_id = ai.run_id
-
             LEFT JOIN shelter_requests sr
                 ON sr.shelter_id = ai.shelter_id
                 AND sr.resource_type = ai.resource_type
-
             WHERE ap.status = 'APPROVED'
               AND ai.allocated_quantity > 0
-
             ORDER BY ai.id
         """).fetchall()
 
@@ -210,9 +191,7 @@ def sync_approved_deliveries():
         connection.close()
 
 
-# =========================================================
 # DELIVERY SUMMARY
-# =========================================================
 
 @app.get("/api/delivery-summary")
 def delivery_summary():
@@ -251,9 +230,7 @@ def delivery_summary():
         connection.close()
 
 
-# =========================================================
 # LIST DELIVERY TASKS
-# =========================================================
 
 @app.get("/api/deliveries")
 def list_deliveries(status: str | None = None):
@@ -273,6 +250,7 @@ def list_deliveries(status: str | None = None):
                 WHERE status = ?
                 ORDER BY id DESC
             """, (normalized_status,)).fetchall()
+
         else:
             rows = connection.execute("""
                 SELECT *
@@ -290,9 +268,7 @@ def list_deliveries(status: str | None = None):
         connection.close()
 
 
-# =========================================================
 # GET DELIVERY DETAILS
-# =========================================================
 
 @app.get("/api/deliveries/{delivery_id}")
 def get_delivery(delivery_id: int):
@@ -308,18 +284,10 @@ def get_delivery(delivery_id: int):
         connection.close()
 
 
-# =========================================================
-# CLAIM DELIVERY — DYNAMODB CLAIMLOCK
-# =========================================================
+# CLAIM DELIVERY
 
 @app.post("/api/deliveries/{delivery_id}/claim")
 def claim_delivery(delivery_id: int, data: VolunteerClaimInput):
-    """
-    Atomically claim a delivery using DynamoDB conditional PutItem.
-
-    DynamoDB is the cross-instance lock authority. SQLite stores the
-    application's delivery details and volunteer assignment.
-    """
     volunteer_id = data.volunteer_id.strip()
     volunteer_name = data.volunteer_name.strip()
     volunteer_phone = data.volunteer_phone.strip()
@@ -334,9 +302,8 @@ def claim_delivery(delivery_id: int, data: VolunteerClaimInput):
     dynamodb_claim_created = False
 
     try:
-        # Validate that this task exists and is currently available before
-        # attempting to acquire the distributed claim lock.
         connection.execute("BEGIN IMMEDIATE")
+
         delivery = get_delivery_or_404(connection, delivery_id)
 
         if delivery["status"] != "AVAILABLE":
@@ -345,25 +312,27 @@ def claim_delivery(delivery_id: int, data: VolunteerClaimInput):
                 "This delivery has already been claimed or completed.",
             )
 
-        # The conditional DynamoDB write is the atomic cross-instance gate.
-        try:
-            claim_delivery_in_dynamodb(
-                delivery_id=delivery_id,
-                volunteer_id=volunteer_id,
-                volunteer_name=volunteer_name,
-                volunteer_phone=volunteer_phone,
-            )
-            dynamodb_claim_created = True
-        except ClaimAlreadyExists:
-            raise HTTPException(
-                409,
-                "Another volunteer has already claimed this delivery.",
-            )
-        except ClaimLockUnavailable as error:
-            raise HTTPException(
-                503,
-                f"DynamoDB ClaimLock is unavailable: {error}",
-            )
+        if CLAIM_LOCK_MODE == "dynamodb":
+            try:
+                claim_delivery_in_dynamodb(
+                    delivery_id=delivery_id,
+                    volunteer_id=volunteer_id,
+                    volunteer_name=volunteer_name,
+                    volunteer_phone=volunteer_phone,
+                )
+                dynamodb_claim_created = True
+
+            except ClaimAlreadyExists:
+                raise HTTPException(
+                    409,
+                    "Another volunteer has already claimed this delivery.",
+                )
+
+            except ClaimLockUnavailable as error:
+                raise HTTPException(
+                    503,
+                    f"DynamoDB ClaimLock is unavailable: {error}",
+                )
 
         cursor = connection.execute("""
             UPDATE delivery_tasks
@@ -392,18 +361,23 @@ def claim_delivery(delivery_id: int, data: VolunteerClaimInput):
         connection.commit()
         dynamodb_claim_created = False
 
+        if CLAIM_LOCK_MODE == "dynamodb":
+            message = "Delivery successfully claimed using DynamoDB ClaimLock."
+            lock_description = "DynamoDB conditional write"
+        else:
+            message = "Delivery successfully claimed using SQLite transaction."
+            lock_description = "SQLite BEGIN IMMEDIATE transaction"
+
         return {
             "success": True,
-            "message": "Delivery successfully claimed using DynamoDB ClaimLock.",
-            "claim_lock": "DynamoDB conditional write",
+            "message": message,
+            "claim_lock": lock_description,
             "delivery": get_delivery_or_404(connection, delivery_id),
         }
 
     except Exception:
         connection.rollback()
 
-        # Compensating action: if the distributed lock was acquired but
-        # SQLite did not commit, release only the claim owned by this caller.
         if dynamodb_claim_created:
             try:
                 release_delivery_claim(
@@ -411,8 +385,6 @@ def claim_delivery(delivery_id: int, data: VolunteerClaimInput):
                     volunteer_id=volunteer_id,
                 )
             except Exception:
-                # Preserve the original failure. An orphaned lock is safer
-                # than deleting a claim belonging to another volunteer.
                 pass
 
         raise
@@ -421,17 +393,10 @@ def claim_delivery(delivery_id: int, data: VolunteerClaimInput):
         connection.close()
 
 
-# =========================================================
 # UPDATE DELIVERY STATUS
-# =========================================================
 
 @app.post("/api/deliveries/{delivery_id}/status")
 def update_delivery_status(delivery_id: int, data: DeliveryStatusInput):
-    """
-    Allowed transitions:
-    CLAIMED -> IN_TRANSIT
-    IN_TRANSIT -> DELIVERED
-    """
     requested_status = data.status.strip().upper()
 
     if requested_status not in {"IN_TRANSIT", "DELIVERED"}:

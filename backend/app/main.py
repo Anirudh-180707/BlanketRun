@@ -12,7 +12,7 @@ Features:
 - Approval and rejection workflow
 - Allocation and decision history
 """
-
+import os
 import json
 from contextlib import asynccontextmanager
 
@@ -42,11 +42,17 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+frontend_origin = os.getenv(
+    "FRONTEND_ORIGIN",
+    "https://blanketrun-frontend.onrender.com",
+).rstrip("/")
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        frontend_origin,
     ],
     allow_credentials=True,
     allow_methods=["*"],
