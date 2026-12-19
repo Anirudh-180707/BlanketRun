@@ -1,57 +1,67 @@
 # BlanketRun ❄️
-
 ### Intelligent Winter Relief Distribution Network
 
 **No resource wasted. No need overlooked.**
 
-BlanketRun is an intelligent winter-relief distribution platform designed to connect donors, collection centres, shelters, administrators, and volunteers through a transparent and priority-driven resource allocation system.
+BlanketRun is an intelligent winter-relief distribution platform designed to connect shelters, administrators, and volunteers through a transparent, priority-driven resource allocation system.
 
 It aims to make winter-relief distribution more efficient, equitable, and accountable by identifying urgent needs, evaluating resource shortages, prioritising underserved shelters, and tracking deliveries from allocation to completion.
+
+Developed for **Winter Hacks 2026**.
+
+---
+
+## 🌐 Live Application
+
+| Component | Link |
+|---|---|
+| Live Frontend | https://blanketrun-frontend.onrender.com |
+| Backend API | https://blanketrun.onrender.com |
+| API Documentation | https://blanketrun.onrender.com/docs |
+| GitHub Repository | https://github.com/Anirudh-180707/BlanketRun |
+
+**Hosting architecture:**
+- Frontend and backend are hosted on Render.
+- Amazon DynamoDB is used for volunteer claim locking and delivery lifecycle synchronization.
+- SQLite manages application data, inventory, allocation proposals, and delivery records.
 
 ---
 
 ## 📸 Application Screenshots
 
-The following screenshots demonstrate the current BlanketRun application interface and its major features.
+The following screenshots demonstrate the BlanketRun application and its major features.
 
 ### 1. Main Dashboard
-
 The dashboard provides an overview of the winter-relief distribution network, including inventory, shelter requests, allocation activity and delivery statistics.
 
 ![BlanketRun Main Dashboard](docs/screenshots/dashboard.png)
 
 ### 2. Admin Control Center
-
 The administration interface allows administrators to manage inventory, review allocation proposals and oversee distribution activities.
 
 ![BlanketRun Admin Control Center](docs/screenshots/admin-control.png)
 
 ### 3. Admin Requests and Proposals
-
 Shelter requests and allocation proposals can be reviewed through the administration workflow.
 
 ![BlanketRun Admin Requests](docs/screenshots/admin-requests.png)
 
 ### 4. Volunteer Workspace
-
 Volunteers can view their assigned profile, available tasks, ongoing deliveries and completed contributions.
 
 ![BlanketRun Volunteer Workspace](docs/screenshots/volunteer-workspace.png)
 
 ### 5. Delivery Assignments
-
 The delivery assignment interface displays shelter destinations, allocated resources, quantities and delivery statuses.
 
 ![BlanketRun Delivery Assignments](docs/screenshots/delivery-assignments.png)
 
 ### 6. Volunteer Contribution
-
 The contribution section displays volunteer delivery activity and completed resource distributions.
 
 ![BlanketRun Volunteer Contribution](docs/screenshots/volunteer-contribution.png)
 
 ### 7. Allocation History
-
 The allocation history provides a record of previous allocation runs, distributed quantities and shelter-wise allocation details.
 
 ![BlanketRun Allocation History](docs/screenshots/allocation-history.png)
@@ -79,7 +89,7 @@ BlanketRun introduces an intelligent resource distribution workflow powered by t
 
 The platform evaluates shelter requests using multiple factors, generates explainable allocation proposals, and requires administrator approval before inventory is deducted.
 
-Approved allocations can then be converted into volunteer delivery tasks, claimed through a DynamoDB-backed conditional locking mechanism, and tracked through completion.
+Approved allocations are converted into volunteer delivery tasks. Volunteers claim tasks through a DynamoDB-backed conditional locking mechanism, and delivery statuses are synchronized with AWS DynamoDB.
 
 ### Core Features
 
@@ -92,7 +102,7 @@ Approved allocations can then be converted into volunteer delivery tasks, claime
 | Transaction-Safe Allocation | Protects inventory from duplicate or excessive allocation. |
 | DynamoDB ClaimLock | Prevents multiple volunteers from claiming the same delivery. |
 | Volunteer Workspace | Allows volunteers to claim and manage delivery tasks. |
-| Delivery Tracking | Tracks deliveries through claimed, in-transit, and delivered states. |
+| Delivery Lifecycle | Tracks CLAIMED, IN_TRANSIT and DELIVERED states. |
 | Impact Summary | Displays completed deliveries and distributed resource quantities. |
 
 ---
@@ -114,9 +124,9 @@ It calculates a priority score for each shelter request using five factors:
 
 The priority formula is:
 
-$$
+\[
 P = 0.30U + 0.25S + 0.20N + 0.15F + 0.10D
-$$
+\]
 
 Where:
 
@@ -134,17 +144,17 @@ FairShare evaluates historical resource distribution across shelters.
 
 It calculates an allocation-per-person proxy:
 
-$$
+\[
 R_i = \frac{\text{Previous Allocations}_i}
 {\max(1,\text{Affected People}_i)}
-$$
+\]
 
 The fairness score is calculated independently for each resource type:
 
-$$
+\[
 F_i = 100 \times
 \frac{R_{\max}-R_i}{R_{\max}-R_{\min}}
-$$
+\]
 
 A lower historical allocation per affected person results in a higher fairness score.
 
@@ -166,7 +176,7 @@ When historical rates are equal, all shelters receive a neutral fairness score o
 6. **Inventory Update:** Approved allocations are committed transactionally.
 7. **Volunteer Synchronisation:** Approved allocations become delivery tasks.
 8. **Delivery Claim:** Volunteers claim available tasks through DynamoDB ClaimLock.
-9. **Delivery Tracking:** Volunteers update the delivery status through pickup and completion.
+9. **Delivery Tracking:** Volunteers update delivery statuses from CLAIMED to IN_TRANSIT and then DELIVERED.
 10. **Impact Monitoring:** The dashboard displays completed tasks and delivered resource quantities.
 
 ---
@@ -182,16 +192,17 @@ flowchart TD
     B --> E[Volunteer Delivery API]
 
     C --> F[FairShare Algorithm]
+
     D --> G[(SQLite Database)]
-    E --> H[(DynamoDB ClaimLock)]
+    E --> H[(Amazon DynamoDB)]
 
     G --> I[Inventory and Allocation History]
-    H --> J[Conditional Delivery Claims]
+    H --> J[DynamoDB ClaimLock]
 
     I --> K[Delivery Task Synchronisation]
-    J --> L[Volunteer Assignment]
+    J --> L[Conditional Delivery Claims]
 
-    K --> M[Delivery Tracking]
+    K --> M[Volunteer Delivery Tracking]
     L --> M
 
     M --> N[Impact Dashboard]
@@ -200,39 +211,47 @@ flowchart TD
 ### Technology Stack
 
 **Frontend**
-
 - React
 - JavaScript
 - CSS
 - Vite
 
 **Backend**
-
 - Python
 - FastAPI
 - Pydantic
 - SQLite
 
-**Database and Coordination**
+**AWS and Database**
+- Amazon DynamoDB
+- AWS Identity and Access Management (IAM)
+- Boto3
+- SQLite
 
-- SQLite for application data, inventory, allocation proposals, and delivery records.
-- Amazon DynamoDB API through DynamoDB Local for conditional volunteer claim locking.
-- Boto3 for DynamoDB integration.
+**Hosting**
+- Render (frontend and backend hosting)
 
 **Development and Testing**
-
 - Git and GitHub
 - Pytest
 - Node.js and npm
-- Java Runtime for DynamoDB Local
+- DynamoDB Local for local integration testing
 
 ---
 
-## 🔐 DynamoDB ClaimLock
+## ☁️ AWS Integration
 
-One of BlanketRun's important engineering features is its volunteer claim-protection mechanism.
+BlanketRun integrates with **Amazon DynamoDB** to provide reliable volunteer claim locking and delivery lifecycle tracking.
 
-When a volunteer claims a delivery, the backend attempts a DynamoDB conditional write:
+The deployed backend connects to the AWS DynamoDB table:
+
+`BlanketRun-DeliveryClaims`
+
+**AWS Region:** `ap-south-1` (Asia Pacific – Mumbai)
+
+### 1. DynamoDB ClaimLock
+
+When a volunteer claims a delivery, the backend attempts a conditional DynamoDB write:
 
 ```python
 ConditionExpression="attribute_not_exists(delivery_id)"
@@ -240,7 +259,57 @@ ConditionExpression="attribute_not_exists(delivery_id)"
 
 This ensures that a claim can only be created when no existing claim record exists for that delivery.
 
-If another volunteer attempts to claim the same delivery, the conditional write fails and the API returns an HTTP 409 Conflict.
+If another volunteer attempts to claim the same delivery, the conditional write fails and the API returns:
+
+`HTTP 409 Conflict`
+
+This prevents two volunteers from successfully claiming the same delivery.
+
+### 2. Delivery Lifecycle Synchronization
+
+DynamoDB also tracks delivery status transitions.
+
+```mermaid
+stateDiagram-v2
+    [*] --> CLAIMED
+    CLAIMED --> IN_TRANSIT
+    IN_TRANSIT --> DELIVERED
+    DELIVERED --> [*]
+```
+
+The DynamoDB delivery record stores information such as:
+
+- Delivery ID
+- Volunteer ID and name
+- Claim status
+- Claim timestamp
+- Pickup timestamp
+- Delivery timestamp
+- Delivery notes
+
+Status updates use conditional DynamoDB operations to ensure that only valid transitions are accepted.
+
+### 3. IAM Permissions
+
+The backend uses an IAM programmatic identity with permissions scoped to the BlanketRun delivery-claims table.
+
+Credentials are configured through backend environment variables and are not committed to the GitHub repository.
+
+### 4. AWS Integration Verification
+
+The following operations have been tested against the deployed AWS DynamoDB table:
+
+| Verification | Result |
+|---|---|
+| Successful volunteer claim | Passed |
+| Conditional DynamoDB claim locking | Passed |
+| Duplicate claim rejection | HTTP 409 |
+| CLAIMED to IN_TRANSIT transition | Passed |
+| IN_TRANSIT to DELIVERED transition | Passed |
+| Volunteer and delivery details recorded | Passed |
+| Delivery status visible in AWS DynamoDB | Passed |
+
+**Important:** Render hosts the application, while AWS DynamoDB provides the cloud-based claim coordination and delivery lifecycle storage. The entire application is not hosted on AWS.
 
 ### Claim Workflow
 
@@ -254,9 +323,7 @@ flowchart TD
     E --> G[Delivery marked CLAIMED]
 ```
 
-The implementation also attempts compensating lock release if the SQLite update fails after acquiring the DynamoDB lock.
-
-*Implementation note: SQLite and DynamoDB do not share a distributed transaction. Process failure between the two operations can leave an orphaned lock, so production deployment would require reconciliation.*
+*Implementation note: SQLite and DynamoDB do not share a distributed transaction. A failure between their operations can require reconciliation. Production deployment would benefit from a dedicated recovery mechanism.*
 
 ---
 
@@ -317,9 +384,8 @@ Install the following:
 
 - Python 3.13+
 - Node.js and npm
-- Java Runtime
+- Java Runtime (for DynamoDB Local)
 - Git
-- AWS DynamoDB Local
 
 ### 1. Clone the Repository
 
@@ -341,13 +407,15 @@ pip install -r backend\requirements.txt
 $env:PYTHONPATH = "$PWD\backend"
 ```
 
-### 3. Start DynamoDB Local
+### 3. Configure DynamoDB Local for Development
 
-Download the official DynamoDB Local package from:
+For local development and integration testing, BlanketRun supports DynamoDB Local.
+
+Download the official DynamoDB Local package:
 
 https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DynamoDBLocal.html
 
-Extract the package into:
+Extract it into:
 
 ```text
 BlanketRun/aws/dynamodb-local/
@@ -363,13 +431,13 @@ java "-Djava.library.path=./DynamoDBLocal_lib" -jar DynamoDBLocal.jar -sharedDb 
 
 Keep this terminal running.
 
-The application uses the local DynamoDB endpoint and a table named:
+The local DynamoDB table is named:
 
 ```text
 BlanketRun-DeliveryClaims
 ```
 
-Create the table using the following command from the project root, with the virtual environment activated:
+Create the table from the project root, with the virtual environment activated:
 
 ```powershell
 python -c "import boto3; d=boto3.client('dynamodb',endpoint_url='http://localhost:8001',region_name='ap-south-1',aws_access_key_id='local',aws_secret_access_key='local'); d.create_table(TableName='BlanketRun-DeliveryClaims',KeySchema=[{'AttributeName':'delivery_id','KeyType':'HASH'}],AttributeDefinitions=[{'AttributeName':'delivery_id','AttributeType':'S'}],BillingMode='PAY_PER_REQUEST'); d.get_waiter('table_exists').wait(TableName='BlanketRun-DeliveryClaims'); print('DynamoDB table ready')"
@@ -377,7 +445,7 @@ python -c "import boto3; d=boto3.client('dynamodb',endpoint_url='http://localhos
 
 ### 4. Start the Backend
 
-From the project root, with `.venv` activated:
+From the project root:
 
 ```powershell
 $env:PYTHONPATH = "$PWD\backend"
@@ -410,11 +478,35 @@ npm run dev
 
 Open the local URL printed by Vite in your browser.
 
+### 6. Configure AWS DynamoDB for Deployment
+
+For the deployed backend, configure the following environment variables in the hosting platform:
+
+```text
+BLANKETRUN_CLAIM_LOCK_MODE=dynamodb
+BLANKETRUN_CLAIMS_TABLE=BlanketRun-DeliveryClaims
+AWS_DEFAULT_REGION=ap-south-1
+AWS_ACCESS_KEY_ID=<your-iam-access-key>
+AWS_SECRET_ACCESS_KEY=<your-iam-secret-key>
+```
+
+Never commit actual AWS credentials, access keys, or secret keys to GitHub.
+
+The deployed backend uses the standard AWS credential configuration and connects to the actual AWS DynamoDB table.
+
 ---
 
 ## 🧪 Testing
 
-BlanketRun includes automated tests for its priority engine, fairness scoring, allocation logic, approval workflow, transaction safety, concurrency, and DynamoDB ClaimLock.
+BlanketRun includes automated tests for:
+
+- Priority calculation.
+- Fairness scoring.
+- Allocation logic.
+- Administrator approval workflow.
+- Inventory transaction safety.
+- Concurrent allocation handling.
+- DynamoDB ClaimLock integration.
 
 Run the backend tests from the project root:
 
@@ -426,16 +518,16 @@ $env:PYTHONPATH = "$PWD\backend"
 python -m pytest .\backend\app\tests -v
 ```
 
-**Verified development results:**
+### Verified Development Results
 
 | Verification | Result |
 |---|---|
 | Backend automated tests | 32 passed |
 | DynamoDB ClaimLock integration test | Passed |
 | Frontend production build | Passed |
-| Frontend modules transformed | 24 |
 | Duplicate volunteer claim | HTTP 409 |
 | Successful volunteer claim | HTTP 200 |
+| AWS delivery lifecycle synchronization | Passed |
 
 Build the frontend for production:
 
@@ -449,21 +541,47 @@ npm run build
 
 ## 📊 Prototype Demonstration
 
-The development prototype has been tested with synthetic shelter requests and delivery records.
+The deployed demonstration was tested using synthetic shelter requests and delivery records.
 
-A demonstration allocation distributed:
+### Demonstration Scenario
 
-- 65 blankets across two shelter delivery tasks.
-- Two volunteers successfully completed their assigned delivery tasks.
-- DynamoDB ClaimLock prevented a competing claim on a separate test delivery.
+Three shelters submitted blanket requirements:
 
-These are software demonstration records, not verified real-world relief deliveries or beneficiary outcomes.
+| Shelter | Urgency | Required | Available | Shortage |
+|---|---:|---:|---:|---:|
+| NORTH-01 | 5 | 60 | 10 | 50 |
+| CENTRAL-02 | 4 | 50 | 15 | 35 |
+| SOUTH-03 | 3 | 40 | 28 | 12 |
+
+**Available inventory:** 100 blankets
+
+### WNPE Allocation Results
+
+| Shelter | Priority Score | Allocated |
+|---|---:|---:|
+| NORTH-01 | 99.50 | 50 |
+| CENTRAL-02 | 73.24 | 35 |
+| SOUTH-03 | 42.50 | 12 |
+| **Total** | | **97** |
+
+**Remaining inventory:** 3 blankets
+
+The allocation proposal was reviewed and approved through the administrator workflow before delivery tasks were generated.
+
+### Delivery Demonstration
+
+- Three delivery tasks were generated from the approved allocation.
+- A volunteer successfully claimed a delivery using DynamoDB ClaimLock.
+- Delivery status was synchronized through CLAIMED, IN_TRANSIT and DELIVERED.
+- A second volunteer's attempt to claim an already claimed delivery was rejected with HTTP 409.
+- Volunteer information, timestamps and delivery notes were verified in the AWS DynamoDB console.
+
+These are software demonstration records using synthetic shelter data. They do not represent verified real-world relief deliveries or beneficiary outcomes.
 
 ---
 
 ## 🔮 Future Enhancements
 
-- Actual AWS cloud deployment using managed AWS services.
 - Secure volunteer and administrator authentication.
 - Role-based access control.
 - Real-time notifications for urgent shelter requests.
@@ -473,31 +591,41 @@ These are software demonstration records, not verified real-world relief deliver
 - Donor contribution and collection-centre management.
 - Verified beneficiary and impact reporting.
 - Monitoring of actual delivery outcomes.
+- Enhanced cloud monitoring and operational resilience.
 
 ---
 
 ## 🔒 Security and Deployment Notes
 
-This repository currently represents a development prototype.
+BlanketRun is currently a working hackathon prototype.
 
-- DynamoDB Local is used for local integration testing; no deployed AWS DynamoDB infrastructure is included.
+- The frontend and backend are hosted on Render.
+- Amazon DynamoDB is used for deployed volunteer claim locking and delivery lifecycle synchronization.
+- SQLite stores application data and delivery records.
+- The Render backend's SQLite filesystem is ephemeral and may reset after restarts or redeployments.
 - Volunteer identifiers are currently supplied by API clients and are not authenticated identities.
 - Administrator approval endpoints do not yet implement production-grade authentication.
 - Cross-database coordination requires additional recovery and reconciliation mechanisms before production use.
+- AWS credentials are configured through environment variables and must never be committed to the repository.
 - Demonstration records are synthetic and should not be interpreted as actual relief distribution.
 
 Do not use the current prototype to manage real-world relief operations without the necessary security, deployment, validation, and operational safeguards.
 
 ---
 
-## 👥 Project
+## 👨‍💻 Project
 
 **BlanketRun – Intelligent Winter Relief Distribution Network**
 
 Developed for **Winter Hacks 2026**.
 
-**GitHub Repository:**  
+**Developer:** Anirudh L.
+
+**GitHub Repository:**
 https://github.com/Anirudh-180707/BlanketRun
+
+**Live Application:**
+https://blanketrun-frontend.onrender.com
 
 ### Our Vision
 
